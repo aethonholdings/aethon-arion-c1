@@ -6,7 +6,7 @@ import { ModelPresentation } from "aethon-arion-pipeline";
  */
 export const C1Presentation: ModelPresentation = {
     modelName: "C1",
-    performanceLabel: "Operating profit",
+    performanceLabel: "Revenue",
     parameters: [
         { id: "spans", label: "Span of control", description: "Direct reports per manager", format: "integer", group: "Structure" },
         { id: "layers", label: "Layers", description: "Levels of the org chart", format: "integer", group: "Structure" },
