@@ -12,6 +12,7 @@ export {
 // interfaces
 export * from "./interfaces/c1.interfaces";
 export { C1BaseConfiguratorDefaultData, c1DefaultConfiguratorParamData } from "./constants/c1.defaults.constants";
+export { C1Presentation } from "./constants/c1.presentation.constants";
 
 // optimisers
 export {
@@ -22,3 +23,6 @@ export {
     C1ControlExperimentOutput,
     C1_CONTROL_EXPERIMENT_MAX_ORG_CONFIGS
 } from "./classes/optimisers/c1-control-experiment.optimiser.class";
+
+// paired difference of two design points' results (common random numbers), as the gradient ascent uses it
+export { pairedDifference } from "./classes/optimisers/c1-gradient-ascent.optimiser.class";
