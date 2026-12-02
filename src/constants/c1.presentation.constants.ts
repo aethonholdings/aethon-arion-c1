@@ -61,5 +61,34 @@ export const C1Presentation: ModelPresentation = {
         { id: "board.controlStep", label: "Board control step", description: "The board resets targets halfway through", format: "boolean", group: "Board" },
         { id: "reporting.unitPayroll", label: "Unit payroll", format: "decimal", group: "Reporting" },
         { id: "reporting.unitPrice", label: "Unit price", format: "decimal", group: "Reporting" }
+    ],
+    // revenue is unit price x agents in the action state per tick: at most every agent, every tick (8-hour days)
+    performanceCeiling: ({ data, agentCount, days, clockTickSeconds }) => {
+        const unitPrice = Number(data?.reporting?.unitPrice ?? 1);
+        if (!(agentCount > 0) || !(days > 0) || !(clockTickSeconds > 0)) return null;
+        return agentCount * unitPrice * ((days * 8 * 60 * 60) / clockTickSeconds);
+    },
+    regressors: [
+        // agents follow from spans and layers, and the judgment gain from the ratio and the incentive gain: shown on
+        // their own, left out of the default multi-variable model
+        { id: "agents", label: "Agents", transform: "log10", defaultInModel: false, value: (_data: any, agentCount: number) => agentCount },
+        { id: "spans", label: "Span of control", transform: "linear" },
+        { id: "layers", label: "Layers", transform: "linear" },
+        { id: "gains.influence", label: "Influence gain", transform: "log10" },
+        { id: "gains.judgment", label: "Judgment gain", transform: "log10", defaultInModel: false },
+        { id: "gains.incentive", label: "Incentive gain", transform: "log10" },
+        {
+            id: "judgmentIncentiveRatio",
+            label: "Judgment ÷ incentive gain",
+            description: "How strong an agent's own judgment is against its incentive",
+            transform: "log10",
+            value: (data: any) => Number(data?.gains?.judgment) / Number(data?.gains?.incentive)
+        },
+        { id: "actionStateProbability", label: "Action state probability", transform: "linear" },
+        { id: "graph", label: "Graph", transform: "categorical" },
+        { id: "matrixInit.influence", label: "Influence matrix", transform: "categorical" },
+        { id: "matrixInit.judgment", label: "Judgment matrix", transform: "categorical" },
+        { id: "matrixInit.incentive", label: "Incentive matrix", transform: "categorical" },
+        { id: "board.controlStep", label: "Board control step", transform: "categorical" }
     ]
 };
