@@ -185,3 +185,90 @@ describe("C1 seeded configurator (common random numbers)", () => {
         expect(b.agentSet.incentiveTensor).toEqual(a.agentSet.incentiveTensor);
     });
 });
+
+describe("C1 matrices fixed to one org config (matrixSeed)", () => {
+    const configurator = C1.getConfigurator(C1ConfiguratorNames.BASE);
+    const data = (extra: any) => ({
+        ...c1DefaultConfiguratorParamData(),
+        spans: 3,
+        layers: 2,
+        matrixInit: { influence: "hybrid", judgment: "random", incentive: "hybrid" },
+        ...extra
+    });
+    const params = (extra: any) => ({ modelName: "C1", configuratorName: C1ConfiguratorNames.BASE, multipleOrgConfigs: false, data: data(extra) });
+    const gains = (influence: number, judgment: number, incentive: number) => ({ gains: { influence, judgment, incentive } });
+
+    it("uses the matrixSeed instead of the replicate seed, so every replicate gets the pinned org's draws", () => {
+        const pinned = configurator.generate(params({ ...gains(2e-5, 3e-5, 1e-5), matrixSeed: 4242 }), 99).agentSet;
+        const source = configurator.generate(params(gains(2e-5, 3e-5, 1e-5)), 4242).agentSet;
+        expect(pinned).toEqual(source);
+        expect(configurator.generate(params({ ...gains(2e-5, 3e-5, 1e-5), matrixSeed: 4242 }), 1).agentSet).toEqual(source);
+    });
+
+    it("scales each matrix by its gain and nothing else, including through zero", () => {
+        const base = configurator.generate(params({ ...gains(2e-5, 3e-5, 1e-5), matrixSeed: 7 })).agentSet;
+        const scaled = configurator.generate(params({ ...gains(4e-5, 6e-6, 3e-4), matrixSeed: 7 })).agentSet;
+        const close = (a: number[], b: number[], k: number) => a.forEach((v, i) => expect(b[i]).toBeCloseTo(k * v, 15));
+        close(base.influenceTensor.flat(3), scaled.influenceTensor.flat(3), 2);
+        close(base.judgmentTensor.flat(3), scaled.judgmentTensor.flat(3), 0.2);
+        close(base.incentiveTensor.flat(3), scaled.incentiveTensor.flat(3), 30);
+        expect(scaled.priorityTensor).toEqual(base.priorityTensor);
+        const zero = configurator.generate(params({ ...gains(2e-5, 0, 1e-5), matrixSeed: 7 })).agentSet;
+        expect(zero.judgmentTensor.flat(3).every((v: number) => v === 0)).toBe(true);
+        expect(zero.influenceTensor).toEqual(base.influenceTensor); // the judgment draws are still taken in turn
+        expect(zero.incentiveTensor).toEqual(base.incentiveTensor);
+    });
+
+    it("rejects a non-integer matrixSeed", () => {
+        expect(() => configurator.generate(params({ matrixSeed: 1.5 }))).toThrow(/matrixSeed/);
+    });
+
+    const pinnedParameters = (seed: number, extraSpace: any[] = []): GradientAscentParameters =>
+        ({
+            iterations: { learningRate: 0.001, tolerance: 0.001, max: 10, maxStepFraction: 0.05 },
+            init: { type: "defined", config: data({ ...gains(3e-5, 3e-5, 1e-5), matrixSeed: seed }) },
+            parameterSpace: [
+                { id: "spans", domain: { type: DomainTypes.DISCRETE, optimise: false, default: 3 } },
+                { id: "layers", domain: { type: DomainTypes.DISCRETE, optimise: false, default: 2 } },
+                { id: "gains.influence", domain: { type: DomainTypes.CONTINUOUS, optimise: true, min: 3e-6, max: 1e-4, derivativeStepSize: 3e-6 } },
+                { id: "gains.judgment", domain: { type: DomainTypes.CONTINUOUS, optimise: true, min: 0, max: 1e-4, derivativeStepSize: 3e-6 } },
+                { id: "gains.incentive", domain: { type: DomainTypes.CONTINUOUS, optimise: true, min: 1e-6, max: 1e-3, derivativeStepSize: 1e-6 } },
+                ...extraSpace
+            ]
+        }) as unknown as GradientAscentParameters;
+
+    it("gives every design point one org config and the fixed matrixSeed", () => {
+        const state = optimiser.initialise(pinnedParameters(1234), simSet);
+        expect(state.optimiserData.dataPoints.length).toBeGreaterThan(1);
+        for (const dp of state.optimiserData.dataPoints) {
+            expect(dp.data.inputs.multipleOrgConfigs).toBe(false);
+            expect(dp.data.inputs.data.matrixSeed).toBe(1234);
+        }
+        // ±δ on each gain: only the perturbed gain differs from x
+        const x = state.optimiserData.dataPoints.find((dp: any) => dp.id === "x");
+        const judgment = state.optimiserData.dataPoints.filter((dp: any) => dp.id === "gains.judgment");
+        expect(judgment.length).toBe(2);
+        for (const dp of judgment) {
+            expect({ ...dp.data.inputs.data, gains: { ...dp.data.inputs.data.gains, judgment: 0 } }).toEqual({ ...x.data.inputs.data, gains: { ...x.data.inputs.data.gains, judgment: 0 } });
+        }
+        // a different pinned org is a different design point
+        const other = optimiser.initialise(pinnedParameters(1235), simSet).optimiserData.dataPoints.find((dp: any) => dp.id === "x");
+        expect(other.data.inputs.hash).not.toBe(x.data.inputs.hash);
+        // without a matrixSeed random judgment still needs several org configs
+        const free = pinnedParameters(1);
+        delete (free.init as any).config.matrixSeed;
+        expect(optimiser.initialise(free, simSet).optimiserData.dataPoints[0].data.inputs.multipleOrgConfigs).toBe(true);
+    });
+
+    it("allows only the gains to be optimised when the matrices are fixed", () => {
+        expect(optimiser.validateParameters(pinnedParameters(5))).toEqual([]);
+        const withLayers = pinnedParameters(5);
+        withLayers.parameterSpace[1] = { id: "layers", domain: { type: DomainTypes.DISCRETE, optimise: true, min: 1, max: 3, derivativeStepSize: 1 } } as any;
+        expect(optimiser.validateParameters(withLayers).join(" ")).toMatch(/only the gains can be optimised; also optimised: layers/);
+        const fractional = pinnedParameters(5);
+        (fractional.init as any).config.matrixSeed = 0.5;
+        expect(optimiser.validateParameters(fractional).join(" ")).toMatch(/matrixSeed: must be an integer/);
+        const optimisedSeed = pinnedParameters(5, [{ id: "matrixSeed", domain: { type: DomainTypes.DISCRETE, optimise: true, min: 1, max: 9, derivativeStepSize: 1 } }]);
+        expect(optimiser.validateParameters(optimisedSeed).join(" ")).toMatch(/matrixSeed: cannot be optimised/);
+    });
+});

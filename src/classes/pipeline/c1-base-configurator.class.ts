@@ -372,7 +372,13 @@ export class C1BaseConfigurator extends Configurator<
         // Influence entries are only set between agents connected in the org graph.
         const hybridNoise: number = params.data.hybridNoise ?? 0.5;
         // seeded draws when a seed is given (reproducible org configs, common random numbers across optimiser points)
-        const stream = randomSeed !== undefined ? new StaticRandomStream(randomSeed) : null;
+        // a matrixSeed in the parameters fixes the draws to one org config's, whatever replicate seed is passed
+        const matrixSeed = params.data.matrixSeed;
+        if (matrixSeed !== undefined && matrixSeed !== null && !Number.isInteger(matrixSeed)) {
+            throw new Error(`matrixSeed must be an integer (got ${matrixSeed})`);
+        }
+        const seed: number | undefined = matrixSeed !== undefined && matrixSeed !== null ? matrixSeed : randomSeed;
+        const stream = seed !== undefined ? new StaticRandomStream(seed) : null;
         const random = (): number => (stream ? stream.next() : Math.random());
         const uniform = (gain: number, amplitude: number = 1) => amplitude * gain * (2 * random() - 1);
         const init = params.data.matrixInit;

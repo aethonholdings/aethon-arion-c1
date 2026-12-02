@@ -30,6 +30,10 @@ export interface C1ConfiguratorParamData extends ConfiguratorParamData {
     influenceSigns?: "attractive" | "uniform";
     repulsiveFraction?: number; // share of influence edges that repel instead of attract (default 0)
     hybridNoise?: number; // for "hybrid" initialisation: amplitude of the uniform noise added to the purposeful kernel, as a fraction of the gain (default 0.5)
+    // fixes the random draws of the matrices to those of one org config (its seed): every org config generated with it
+    // has the same matrices up to the gains, which scale them. Set for optimising the gains of one particular org;
+    // design points then need a single org config. Unset (default): each replicate draws its own matrices
+    matrixSeed?: number;
     board: C1BoardConfig; // defines whether the Board will change the targets halfway through the simulation to zero to test controllability
     reporting: C1ReportingConfig; // defines the unit payroll and unit price for the reporting
 }

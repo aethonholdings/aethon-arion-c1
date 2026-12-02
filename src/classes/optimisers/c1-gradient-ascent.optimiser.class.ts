@@ -1039,13 +1039,15 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
                     modelName: this._model.name,
                     modelVersion: this._model.version,
                     configuratorName: this._configuratorName,
+                    // a fixed matrixSeed means one org (its matrices scaled by the gains): one org config per point
                     multipleOrgConfigs:
-                        configParams.matrixInit.incentive === C1MatrixInitTypes.RANDOM ||
+                        (configParams.matrixSeed === undefined || configParams.matrixSeed === null) &&
+                        (configParams.matrixInit.incentive === C1MatrixInitTypes.RANDOM ||
                         configParams.matrixInit.influence === C1MatrixInitTypes.RANDOM ||
                         configParams.matrixInit.judgment === C1MatrixInitTypes.RANDOM ||
                         configParams.matrixInit.judgment === C1MatrixInitTypes.HYBRID ||
                         configParams.matrixInit.influence === C1MatrixInitTypes.HYBRID ||
-                        configParams.matrixInit.incentive === C1MatrixInitTypes.HYBRID,
+                        configParams.matrixInit.incentive === C1MatrixInitTypes.HYBRID),
                     data: configParams,
                     hash: this._model.hashConfiguratorParams(this._configuratorName, configParams)
                 },
@@ -1053,6 +1055,14 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
             },
             status: States.PENDING
         };
+    }
+
+    /** The matrixSeed fixing the matrices of every design point (from the defined init or the space), or undefined. */
+    static matrixSeedOf(parameters: GradientAscentParameters): number | undefined {
+        const init: any = parameters?.init;
+        if (init?.type === "defined" && init.config?.matrixSeed !== undefined && init.config.matrixSeed !== null) return init.config.matrixSeed;
+        const entry: any = (parameters?.parameterSpace ?? []).find((p) => p.id === "matrixSeed");
+        return entry && !entry.domain.optimise && entry.domain.default !== undefined && entry.domain.default !== null ? entry.domain.default : undefined;
     }
 
     /**
@@ -1091,11 +1101,22 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
                 const low = domain.optimise ? domain.min : (domain as any).default;
                 if (high > upper[id] || low < 0) errors.push(`${id}: must be within [0, ${upper[id]}]`);
             }
+            if (id === "matrixSeed" && domain.optimise) errors.push("matrixSeed: cannot be optimised (it fixes the matrices)");
             if (id !== "spans" && id !== "layers") continue;
             if (domain.type !== DomainTypes.DISCRETE) {
                 errors.push(`${id}: must be a discrete domain`);
             } else if (domain.optimise ? domain.min < 1 : !(Number.isInteger(domain.default) && domain.default >= 1)) {
                 errors.push(`${id}: must be an integer of at least 1`);
+            }
+        }
+        // matrices fixed to one org config (matrixSeed): only the gains, which scale the fixed draws, may change;
+        // anything else (spans, layers, matrix types, ...) would change or reorder the draws
+        const matrixSeed = C1GradientAscentOptimiser.matrixSeedOf(parameters);
+        if (matrixSeed !== undefined) {
+            if (!Number.isInteger(matrixSeed)) errors.push(`matrixSeed: must be an integer (got ${matrixSeed})`);
+            const others = (parameters?.parameterSpace ?? []).filter((p) => p.domain.optimise && !C1_GAIN_IDS.includes(p.id)).map((p) => p.id);
+            if (others.length > 0) {
+                errors.push(`with the matrices fixed to one org config (matrixSeed) only the gains can be optimised; also optimised: ${others.join(", ")}`);
             }
         }
         return errors;
@@ -1166,6 +1187,9 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
         }
     }
 }
+
+/** The gain parameters: the only ones that may be optimised when matrixSeed fixes the matrices. */
+export const C1_GAIN_IDS: string[] = ["gains.influence", "gains.judgment", "gains.incentive"];
 
 /** Per-replicate data of a convergence test, as attached by the server (see ConvergenceTestDTO.replicates). */
 type Replicate = { replicate: number | null; avgPerformance: number | null; stdDevPerformance?: number | null; runCount?: number };
