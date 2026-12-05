@@ -84,6 +84,16 @@ export class C1Board extends Board {
         return this;
     }
 
+    /** Whether this board switches its plan halfway (the control step). */
+    get hasControlStep(): boolean {
+        return this._controlStep;
+    }
+
+    /** Whether the control step has switched the plan yet. */
+    get stepExecuted(): boolean {
+        return this._stepExecuted;
+    }
+
     transitionState(reportingTensor: number[]): Targets {
         // check if we are halfway through the simulation and if we need to switch the control step
         this._log("Transitioning C1 Board state");

@@ -17,9 +17,9 @@ export const C1Presentation: ModelPresentation = {
             group: "Structure",
             values: { "top-down": "Top-down tree", teams: "Interconnected teams" }
         },
-        { id: "gains.influence", label: "Influence gain", description: "Strength of peer influence", unit: "per s", format: "scientific", group: "Gains" },
-        { id: "gains.judgment", label: "Judgment gain", description: "Strength of an agent's own judgment", unit: "per s", format: "scientific", group: "Gains" },
-        { id: "gains.incentive", label: "Incentive gain", description: "Strength of the response to incentives", unit: "per s", format: "scientific", group: "Gains" },
+        { id: "gains.influence", label: "Influence gain", description: "Strength of peer influence", unit: "per s", format: "scientific", group: "Gains", range: { min: 0.000003, max: 0.0001, derivativeStepSize: 0.000003 } },
+        { id: "gains.judgment", label: "Judgment gain", description: "Strength of an agent's own judgment", unit: "per s", format: "scientific", group: "Gains", range: { min: 0, max: 0.0001, derivativeStepSize: 0.000003 } },
+        { id: "gains.incentive", label: "Incentive gain", description: "Strength of the response to incentives", unit: "per s", format: "scientific", group: "Gains", range: { min: 0.000001, max: 0.001, derivativeStepSize: 0.000001 } },
         {
             id: "matrixInit.influence",
             label: "Influence initialisation",
@@ -68,6 +68,36 @@ export const C1Presentation: ModelPresentation = {
         if (!(agentCount > 0) || !(days > 0) || !(clockTickSeconds > 0)) return null;
         return agentCount * unitPrice * ((days * 8 * 60 * 60) / clockTickSeconds);
     },
+    interventions: [
+        {
+            id: "board.controlStep",
+            label: "Board control step",
+            description: "The board's plan is idle (no revenue) for the first half of the run and the full plan after it",
+            control: { "board.controlStep": false },
+            treatment: { "board.controlStep": true }
+        }
+    ],
+    metrics: [
+        {
+            id: "compliance",
+            label: "Compliance",
+            description: "With the board control step: share of the idle half's capacity left unused, as the plan asks",
+            share: true
+        },
+        {
+            id: "recovery",
+            label: "Recovery",
+            description: "With the board control step: revenue after the plan switch as a share of the most possible",
+            share: true,
+            threshold: { value: 0.5, label: "Recovered share" }
+        },
+        {
+            id: "recoveryTime",
+            label: "Time to recover",
+            description: "With the board control step: share of the second half until the organisation works (all agents acting) in 90% of a day's ticks (1: never)",
+            share: true
+        }
+    ],
     regressors: [
         // agents follow from spans and layers, and the judgment gain from the ratio and the incentive gain: shown on
         // their own, left out of the default multi-variable model

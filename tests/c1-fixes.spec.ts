@@ -220,7 +220,7 @@ describe("C1 matrices fixed to one org config (matrixSeed)", () => {
     });
 
     it("rejects a non-integer matrixSeed", () => {
-        expect(() => configurator.generate(params({ matrixSeed: 1.5 }))).toThrow(/matrixSeed/);
+        expect(() => configurator.generate(params({ matrixSeed: 1.5 }))).toThrow(/drawSeed must be an integer/);
     });
 
     const pinnedParameters = (seed: number, extraSpace: any[] = []): GradientAscentParameters =>
@@ -264,11 +264,79 @@ describe("C1 matrices fixed to one org config (matrixSeed)", () => {
         expect(optimiser.validateParameters(pinnedParameters(5))).toEqual([]);
         const withLayers = pinnedParameters(5);
         withLayers.parameterSpace[1] = { id: "layers", domain: { type: DomainTypes.DISCRETE, optimise: true, min: 1, max: 3, derivativeStepSize: 1 } } as any;
-        expect(optimiser.validateParameters(withLayers).join(" ")).toMatch(/only the gains can be optimised; also optimised: layers/);
+        expect(optimiser.validateParameters(withLayers).join(" ")).toMatch(/only gains.influence, gains.judgment, gains.incentive can be optimised; also optimised: layers/);
         const fractional = pinnedParameters(5);
         (fractional.init as any).config.matrixSeed = 0.5;
-        expect(optimiser.validateParameters(fractional).join(" ")).toMatch(/matrixSeed: must be an integer/);
+        expect(optimiser.validateParameters(fractional).join(" ")).toMatch(/drawSeed: must be an integer/);
         const optimisedSeed = pinnedParameters(5, [{ id: "matrixSeed", domain: { type: DomainTypes.DISCRETE, optimise: true, min: 1, max: 9, derivativeStepSize: 1 } }]);
         expect(optimiser.validateParameters(optimisedSeed).join(" ")).toMatch(/matrixSeed: cannot be optimised/);
+    });
+});
+
+describe("C1 on the model-neutral pipeline (presentation, configurator hooks, paired experiment)", () => {
+    const configurator = C1.getConfigurator(C1ConfiguratorNames.BASE);
+
+    it("exposes its presentation through the model, with the board control step intervention", () => {
+        expect((C1 as any).presentation.modelName).toBe("C1");
+        expect((C1 as any).presentation.interventions.map((i: any) => i.id)).toEqual(["board.controlStep"]);
+        expect((C1 as any).presentation.parameters.find((p: any) => p.id === "gains.judgment").range.min).toBe(0);
+    });
+
+    it("provides defaults, random-draw detection, draw seeds and the rescaling parameters", () => {
+        expect(configurator.defaults()).toEqual(c1DefaultConfiguratorParamData());
+        const data: any = { ...c1DefaultConfiguratorParamData(), matrixInit: { influence: "purposeful", judgment: "random", incentive: "purposeful" } };
+        expect(configurator.drawsRandomly(data)).toBe(true);
+        expect(configurator.drawsRandomly({ ...data, matrixInit: { influence: "purposeful", judgment: "purposeful", incentive: "purposeful" } })).toBe(false);
+        expect(configurator.drawsRandomly({ ...data, drawSeed: 5 })).toBe(false);
+        expect(configurator.supportsDrawSeed).toBe(true);
+        expect(configurator.rescalingParameters).toEqual(["gains.influence", "gains.judgment", "gains.incentive"]);
+        const params = (d: any) => ({ modelName: "C1", configuratorName: C1ConfiguratorNames.BASE, multipleOrgConfigs: false, data: { ...data, spans: 2, layers: 2, ...d } });
+        // drawSeed and the earlier matrixSeed give the same draws
+        expect(configurator.generate(params({ drawSeed: 99 }), 1).agentSet).toEqual(configurator.generate(params({ matrixSeed: 99 }), 2).agentSet);
+    });
+
+    it("runs the control step as a generic paired experiment, with the same arms as the legacy control experiment", () => {
+        const generic: any = C1.getOptimiser("PairedExperimentOptimiser");
+        const legacy: any = C1.getOptimiser("C1ControlExperimentOptimiser");
+        const config = { spans: 2, layers: 2 };
+        const a = generic.initialise({ config, orgConfigs: 10, intervention: "board.controlStep" }, simSet);
+        const b = legacy.initialise({ config, orgConfigs: 10 }, simSet);
+        expect(a.optimiserData.dataPoints.map((p: any) => p.data.inputs.hash)).toEqual(b.optimiserData.dataPoints.map((p: any) => p.data.inputs.hash));
+        expect(a.optimiserData.dataPoints[1].data.inputs.data.board.controlStep).toBe(true);
+        expect(a.optimiserData.dataPoints[0].data.inputs.data.board.controlStep).toBe(false);
+        expect(a.optimiserData.intervention).toEqual({ id: "board.controlStep", label: "Board control step" });
+        expect(generic.validateParameters({ config, orgConfigs: 10, intervention: "nope" }).join(" ")).toContain("intervention");
+    });
+});
+
+describe("C1 control step metrics", () => {
+    const run = async (controlStep: boolean, gains: any) => {
+        const configurator = C1.getConfigurator(C1ConfiguratorNames.BASE);
+        const orgConfig = configurator.generate(
+            { modelName: "C1", configuratorName: C1ConfiguratorNames.BASE, multipleOrgConfigs: true, data: { ...c1DefaultConfiguratorParamData(), spans: 2, layers: 2, gains, matrixInit: { influence: "purposeful", judgment: "random", incentive: "purposeful" }, board: { controlStep } } } as any,
+            11
+        );
+        return lastValueFrom(C1.run$({ days: 20, randomStreamType: "random", orgConfig } as any, RandomStreamFactory.seeded(11, 1, 1), new Logger(), "test"));
+    };
+
+    it("reports compliance, recovery and time to recover with the control step, consistent with revenue", async () => {
+        const r = await run(true, { influence: 5e-5, judgment: 5e-6, incentive: 1e-4 });
+        const m = r.metrics as any;
+        expect(Object.keys(m).sort()).toEqual(["compliance", "recovery", "recoveryTime"]);
+        expect(m.compliance).toBeGreaterThan(0.95); // agents start in Action and take a few ticks to go idle
+        expect(m.recovery).toBeGreaterThan(0.5); // a short run: the recovery delay is a larger share of the second half
+        expect(m.recoveryTime).toBeLessThan(0.5);
+        // recovery x the most possible after the step = the revenue earned after it (compliance ~1: nearly all of it)
+        const ticks = (20 * 8 * 3600) / 300;
+        const after = ticks - Math.ceil(ticks / 2);
+        expect(r.reporting[C1ReportingVariablesIndex.REVENUE]).toBeGreaterThanOrEqual(m.recovery * 3 * after - 3 * (1 - m.compliance) * (ticks - after) - 1e-6);
+    });
+
+    it("reports no metrics without the control step", async () => {
+        expect((await run(false, { influence: 5e-5, judgment: 5e-6, incentive: 1e-4 })).metrics).toBeUndefined();
+    });
+
+    it("declares its metrics in the presentation", () => {
+        expect(((C1 as any).presentation.metrics as any[]).map((m) => m.id)).toEqual(["compliance", "recovery", "recoveryTime"]);
     });
 });

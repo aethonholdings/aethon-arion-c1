@@ -4,12 +4,14 @@ import {
     Configurator,
     OrgConfigDTO,
     ConfiguratorParamsDTO,
-    StaticRandomStream
+    StaticRandomStream,
+    drawSeedOf
 } from "aethon-arion-pipeline";
 import {
     C1AgentStateIndex,
     C1AgentStatesArray,
     C1ConfiguratorNames,
+    C1MatrixInitTypes,
     C1ModelClockTickSeconds,
     C1ModelName,
     C1PlantStateVariablesArray,
@@ -172,6 +174,27 @@ export class C1BaseConfigurator extends Configurator<
      */
     constructor(model: C1Model) {
         super(model, C1ConfiguratorNames.BASE);
+    }
+
+    /** The C1 defaults, filled in under partial settings (e.g. a paired experiment's). */
+    defaults(): C1ConfiguratorParamData {
+        return c1DefaultConfiguratorParamData();
+    }
+
+    /** Random or hybrid matrices differ between org configs, unless a draw seed fixes them. */
+    drawsRandomly(data: C1ConfiguratorParamData): boolean {
+        if (drawSeedOf(data) !== undefined) return false;
+        return Object.values(data?.matrixInit ?? {}).some((init) => init === C1MatrixInitTypes.RANDOM || init === C1MatrixInitTypes.HYBRID);
+    }
+
+    /** generate() honours drawSeed (and the earlier matrixSeed). */
+    get supportsDrawSeed(): boolean {
+        return true;
+    }
+
+    /** Every random matrix entry is gain x (a draw whose number and order do not depend on the gains). */
+    get rescalingParameters(): string[] {
+        return ["gains.influence", "gains.judgment", "gains.incentive"];
     }
 
     /**
@@ -372,12 +395,13 @@ export class C1BaseConfigurator extends Configurator<
         // Influence entries are only set between agents connected in the org graph.
         const hybridNoise: number = params.data.hybridNoise ?? 0.5;
         // seeded draws when a seed is given (reproducible org configs, common random numbers across optimiser points)
-        // a matrixSeed in the parameters fixes the draws to one org config's, whatever replicate seed is passed
-        const matrixSeed = params.data.matrixSeed;
-        if (matrixSeed !== undefined && matrixSeed !== null && !Number.isInteger(matrixSeed)) {
-            throw new Error(`matrixSeed must be an integer (got ${matrixSeed})`);
+        // a draw seed in the parameters (drawSeed, or the earlier matrixSeed) fixes the draws to one org config's,
+        // whatever replicate seed is passed
+        const drawSeed = drawSeedOf(params.data);
+        if (drawSeed !== undefined && !Number.isInteger(drawSeed)) {
+            throw new Error(`drawSeed must be an integer (got ${drawSeed})`);
         }
-        const seed: number | undefined = matrixSeed !== undefined && matrixSeed !== null ? matrixSeed : randomSeed;
+        const seed: number | undefined = drawSeed !== undefined ? drawSeed : randomSeed;
         const stream = seed !== undefined ? new StaticRandomStream(seed) : null;
         const random = (): number => (stream ? stream.next() : Math.random());
         const uniform = (gain: number, amplitude: number = 1) => amplitude * gain * (2 * random() - 1);

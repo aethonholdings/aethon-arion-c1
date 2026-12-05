@@ -14,7 +14,11 @@ import {
     GradientAscentParameters,
     SimSetDTO,
     DomainTypes,
-    Domain
+    Domain,
+    drawSeedOf,
+    drawSeedOfParameters,
+    fixedDrawErrors,
+    pairedDifference
 } from "aethon-arion-pipeline";
 import { C1Model } from "../pipeline/c1-model.class";
 
@@ -1039,9 +1043,9 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
                     modelName: this._model.name,
                     modelVersion: this._model.version,
                     configuratorName: this._configuratorName,
-                    // a fixed matrixSeed means one org (its matrices scaled by the gains): one org config per point
+                    // fixed draws (drawSeed) mean one org, its matrices scaled by the gains: one org config per point
                     multipleOrgConfigs:
-                        (configParams.matrixSeed === undefined || configParams.matrixSeed === null) &&
+                        drawSeedOf(configParams) === undefined &&
                         (configParams.matrixInit.incentive === C1MatrixInitTypes.RANDOM ||
                         configParams.matrixInit.influence === C1MatrixInitTypes.RANDOM ||
                         configParams.matrixInit.judgment === C1MatrixInitTypes.RANDOM ||
@@ -1057,18 +1061,11 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
         };
     }
 
-    /** The matrixSeed fixing the matrices of every design point (from the defined init or the space), or undefined. */
+    /** The draw seed fixing every design point's draws (from the defined init or the space), or undefined. */
     static matrixSeedOf(parameters: GradientAscentParameters): number | undefined {
-        const init: any = parameters?.init;
-        if (init?.type === "defined" && init.config?.matrixSeed !== undefined && init.config.matrixSeed !== null) return init.config.matrixSeed;
-        const entry: any = (parameters?.parameterSpace ?? []).find((p) => p.id === "matrixSeed");
-        return entry && !entry.domain.optimise && entry.domain.default !== undefined && entry.domain.default !== null ? entry.domain.default : undefined;
+        return drawSeedOfParameters(parameters);
     }
 
-    /**
-     * Validates the optimiser parameters, including the C1-specific constraint that the org chart dimensions
-     * (spans, layers) are positive integers.
-     */
     validateParameters(parameters: GradientAscentParameters): string[] {
         const errors: string[] = super.validateParameters(parameters);
         // influence stability: per-agent coupling = gains.influence x connections ("edge") or x 1 ("degree"); the
@@ -1101,7 +1098,6 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
                 const low = domain.optimise ? domain.min : (domain as any).default;
                 if (high > upper[id] || low < 0) errors.push(`${id}: must be within [0, ${upper[id]}]`);
             }
-            if (id === "matrixSeed" && domain.optimise) errors.push("matrixSeed: cannot be optimised (it fixes the matrices)");
             if (id !== "spans" && id !== "layers") continue;
             if (domain.type !== DomainTypes.DISCRETE) {
                 errors.push(`${id}: must be a discrete domain`);
@@ -1109,16 +1105,9 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
                 errors.push(`${id}: must be an integer of at least 1`);
             }
         }
-        // matrices fixed to one org config (matrixSeed): only the gains, which scale the fixed draws, may change;
-        // anything else (spans, layers, matrix types, ...) would change or reorder the draws
-        const matrixSeed = C1GradientAscentOptimiser.matrixSeedOf(parameters);
-        if (matrixSeed !== undefined) {
-            if (!Number.isInteger(matrixSeed)) errors.push(`matrixSeed: must be an integer (got ${matrixSeed})`);
-            const others = (parameters?.parameterSpace ?? []).filter((p) => p.domain.optimise && !C1_GAIN_IDS.includes(p.id)).map((p) => p.id);
-            if (others.length > 0) {
-                errors.push(`with the matrices fixed to one org config (matrixSeed) only the gains can be optimised; also optimised: ${others.join(", ")}`);
-            }
-        }
+        // draws fixed to one org config (drawSeed): only the parameters that rescale the draws may change
+        const configurator = typeof (this._model as any)?.getConfigurator === "function" ? this._model.getConfigurator(this._configuratorName) : null;
+        errors.push(...fixedDrawErrors(parameters, configurator?.rescalingParameters ?? C1_GAIN_IDS, configurator?.supportsDrawSeed ?? true));
         return errors;
     }
 
@@ -1189,46 +1178,8 @@ export class C1GradientAscentOptimiser extends GradientAscentOptimiser<
 }
 
 /** The gain parameters: the only ones that may be optimised when matrixSeed fixes the matrices. */
-export const C1_GAIN_IDS: string[] = ["gains.influence", "gains.judgment", "gains.incentive"];
+export const C1_GAIN_IDS: string[] = ["gains.influence", "gains.judgment", "gains.incentive"]; // = C1BaseConfigurator.rescalingParameters
 
-/** Per-replicate data of a convergence test, as attached by the server (see ConvergenceTestDTO.replicates). */
-type Replicate = { replicate: number | null; avgPerformance: number | null; stdDevPerformance?: number | null; runCount?: number };
-
-/** Standard error of a convergence test's mean performance. */
-function standardErrorOf(result: ConvergenceTestDTO): number {
-    const replicates: Replicate[] = ((result as any).replicates ?? []).filter((r: Replicate) => r.avgPerformance !== null);
-    if (replicates.length >= 2 || (result.orgConfigCount ?? 0) >= 2) {
-        const k = Math.max(replicates.length, result.orgConfigCount ?? 0);
-        return (result.stdDevPerformance ?? 0) / Math.sqrt(k);
-    }
-    // a single org config: the noise is the run-to-run noise of its mean
-    const single = replicates[0];
-    return single && single.runCount && single.runCount > 0 ? (single.stdDevPerformance ?? 0) / Math.sqrt(single.runCount) : 0;
-}
-
-/**
- * Difference of mean performance b - a with its standard error. Paired by org config replicate when both results
- * carry at least two common replicates (common random numbers make the pairs strongly correlated); otherwise the
- * difference of the two means with independent standard errors.
- */
-export function pairedDifference(a: ConvergenceTestDTO, b: ConvergenceTestDTO): { mean: number; standardError: number; pairs: number } {
-    const index = (result: ConvergenceTestDTO) =>
-        new Map<number, number>(
-            ((result as any).replicates ?? [])
-                .filter((r: Replicate) => r.replicate !== null && r.avgPerformance !== null && Number.isFinite(r.avgPerformance))
-                .map((r: Replicate) => [r.replicate as number, r.avgPerformance as number])
-        );
-    const ia = index(a), ib = index(b);
-    const diffs: number[] = [];
-    for (const [replicate, value] of ia) if (ib.has(replicate)) diffs.push((ib.get(replicate) as number) - value);
-    if (diffs.length >= 2) {
-        const mean = diffs.reduce((acc, d) => acc + d, 0) / diffs.length;
-        const variance = diffs.reduce((acc, d) => acc + (d - mean) ** 2, 0) / (diffs.length - 1);
-        return { mean, standardError: Math.sqrt(variance / diffs.length), pairs: diffs.length };
-    }
-    return {
-        mean: (b.avgPerformance ?? 0) - (a.avgPerformance ?? 0),
-        standardError: Math.sqrt(standardErrorOf(a) ** 2 + standardErrorOf(b) ** 2),
-        pairs: 0
-    };
-}
+// pairedDifference and standardErrorOf moved to aethon-arion-pipeline (model-neutral statistics); re-exported for
+// existing imports
+export { pairedDifference } from "aethon-arion-pipeline";
