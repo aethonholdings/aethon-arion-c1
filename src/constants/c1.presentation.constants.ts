@@ -96,6 +96,63 @@ export const C1Presentation: ModelPresentation = {
             label: "Time to recover",
             description: "With the board control step: share of the second half until the organisation works (all agents acting) in 90% of a day's ticks (1: never)",
             share: true
+        },
+        {
+            id: "recovered",
+            label: "Recovered",
+            description: "With the board control step: 1 if recovery is at least 50%; its mean is the share of runs that recovered",
+            share: true
+        },
+        {
+            id: "reachedRecovery",
+            label: "Reached recovery",
+            description: "With the board control step: 1 if the organisation reached the recovery window; 0 marks a censored time to recover",
+            share: true
+        },
+        {
+            id: "actionShare",
+            label: "Agents in Action",
+            description: "Mean P(Action) across agents at the end of the run (an agent's long-run share of ticks in Action)",
+            share: true,
+            threshold: { value: 0.5, label: "Agents mostly in Action" }
+        },
+        {
+            id: "stuckShare",
+            label: "Agents stuck",
+            description: "Share of agents with P(Action) below 50% at the end of the run",
+            share: true
+        },
+        {
+            id: "dispersionAtSwitch",
+            label: "Disagreement at switch",
+            description: "Standard deviation of the log-odds of P(Action) across agents when the board's plan switches (halfway)"
+        },
+        {
+            id: "dispersionDayAfter",
+            label: "Disagreement a day after",
+            description: "Standard deviation of the log-odds of P(Action) across agents one day after the switch"
+        },
+        {
+            id: "dispersionEnd",
+            label: "Disagreement at end",
+            description: "Standard deviation of the log-odds of P(Action) across agents at the end of the run"
+        },
+        {
+            id: "idleDepth",
+            label: "Idle depth at switch",
+            description: "Mean log-odds of P(Self) across agents when the plan switches: how deep agents are in the idle state"
+        },
+        {
+            id: "returnedShare",
+            label: "Agents returned",
+            description: "Share of agents whose P(Action) reached 50% at some point after the switch",
+            share: true
+        },
+        {
+            id: "returnTime",
+            label: "Agent return time",
+            description: "Median ticks from the switch until a returned agent's P(Action) reached 50%, as a share of the second half (1: none)",
+            share: true
         }
     ],
     regressors: [

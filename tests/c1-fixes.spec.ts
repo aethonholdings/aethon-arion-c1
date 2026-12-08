@@ -18,6 +18,9 @@ import {
     KPIFactoryIndex
 } from "../src/constants/c1.model.constants";
 import { c1DefaultConfiguratorParamData } from "../src/constants/c1.defaults.constants";
+import { C1Organisation } from "../src/classes/core/c1-organisation.class";
+
+const AGENT_METRICS = ["actionShare", "stuckShare", "dispersionAtSwitch", "dispersionDayAfter", "dispersionEnd", "idleDepth", "returnedShare", "returnTime"];
 
 const optimiser: any = C1.getDefaultOptimiser();
 const simSet = { id: 1, simConfigParams: {} } as unknown as SimSetDTO;
@@ -322,7 +325,9 @@ describe("C1 control step metrics", () => {
     it("reports compliance, recovery and time to recover with the control step, consistent with revenue", async () => {
         const r = await run(true, { influence: 5e-5, judgment: 5e-6, incentive: 1e-4 });
         const m = r.metrics as any;
-        expect(Object.keys(m).sort()).toEqual(["compliance", "recovery", "recoveryTime"]);
+        expect(Object.keys(m).sort()).toEqual([...AGENT_METRICS, "compliance", "reachedRecovery", "recovered", "recovery", "recoveryTime"].sort());
+        expect(m.recovered).toBe(m.recovery >= 0.5 ? 1 : 0);
+        expect(m.reachedRecovery).toBe(m.recoveryTime < 1 ? 1 : 0);
         expect(m.compliance).toBeGreaterThan(0.95); // agents start in Action and take a few ticks to go idle
         expect(m.recovery).toBeGreaterThan(0.5); // a short run: the recovery delay is a larger share of the second half
         expect(m.recoveryTime).toBeLessThan(0.5);
@@ -332,11 +337,102 @@ describe("C1 control step metrics", () => {
         expect(r.reporting[C1ReportingVariablesIndex.REVENUE]).toBeGreaterThanOrEqual(m.recovery * 3 * after - 3 * (1 - m.compliance) * (ticks - after) - 1e-6);
     });
 
-    it("reports no metrics without the control step", async () => {
-        expect((await run(false, { influence: 5e-5, judgment: 5e-6, incentive: 1e-4 })).metrics).toBeUndefined();
+    it("reports only the agent-level metrics without the control step", async () => {
+        const m = (await run(false, { influence: 5e-5, judgment: 5e-6, incentive: 1e-4 })).metrics as any;
+        expect(Object.keys(m).sort()).toEqual([...AGENT_METRICS].sort());
+        // the plan never goes idle: agents stay in Action
+        expect(m.actionShare).toBeGreaterThan(0.5);
+        expect(m.stuckShare).toBe(0);
+        expect(m.returnedShare).toBe(1);
+        expect(m.returnTime).toBe(0);
+    });
+
+    it("reports agents idle at the switch and returning after it with the control step", async () => {
+        const m = (await run(true, { influence: 5e-5, judgment: 5e-6, incentive: 1e-4 })).metrics as any;
+        expect(m.idleDepth).toBeGreaterThan(0); // P(Self) > 50% on average at the switch
+        expect(m.returnedShare).toBeGreaterThan(0);
+        expect(m.returnTime).toBeGreaterThan(0);
+        expect(m.returnTime).toBeLessThan(1);
+        for (const k of ["dispersionAtSwitch", "dispersionDayAfter", "dispersionEnd"]) expect(m[k]).toBeGreaterThanOrEqual(0);
+        for (const k of ["actionShare", "stuckShare", "returnedShare"]) {
+            expect(m[k]).toBeGreaterThanOrEqual(0);
+            expect(m[k]).toBeLessThanOrEqual(1);
+        }
     });
 
     it("declares its metrics in the presentation", () => {
-        expect(((C1 as any).presentation.metrics as any[]).map((m) => m.id)).toEqual(["compliance", "recovery", "recoveryTime"]);
+        expect(((C1 as any).presentation.metrics as any[]).map((m) => m.id).sort()).toEqual(
+            [...AGENT_METRICS, "compliance", "reachedRecovery", "recovered", "recovery", "recoveryTime"].sort()
+        );
+    });
+});
+
+describe("C1 agent-level response (deterministic organisation)", () => {
+    // 4 agents; the priority tensor is set by hand so every value can be checked
+    const org = (): C1Organisation => {
+        const configurator = C1.getConfigurator(C1ConfiguratorNames.BASE);
+        const orgConfig = configurator.generate(
+            { modelName: "C1", configuratorName: C1ConfiguratorNames.BASE, multipleOrgConfigs: true, data: { ...c1DefaultConfiguratorParamData(), spans: 1, layers: 4, gains: { influence: 0, judgment: 0, incentive: 0 }, board: { controlStep: true } } } as any,
+            3
+        );
+        return new C1Organisation({ days: 2, randomStreamType: "random", orgConfig } as any, RandomStreamFactory.seeded(3, 1, 1), new Logger());
+    };
+    // row [Action -> Action, Action -> Self], [Self -> Action, Self -> Self]: P(Action) = up / (up + down)
+    const setP = (o: C1Organisation, pAction: number[]) => {
+        const p = o.getAgents().getTensors().priorityTensor;
+        pAction.forEach((pa, i) => {
+            const up = 0.1;
+            const down = (up * (1 - pa)) / pa;
+            p[i][0] = [1 - down, down];
+            p[i][1] = [up, 1 - up];
+        });
+    };
+
+    it("computes P(Action) as the stationary share of each agent's two-state chain", () => {
+        const o = org();
+        expect(o.getAgents().getAgentCount()).toBe(4);
+        setP(o, [0.2, 0.5, 0.8, 0.9]);
+        o.agentActionProbabilities().forEach((p, i) => expect(p).toBeCloseTo([0.2, 0.5, 0.8, 0.9][i], 12));
+    });
+
+    it("snapshots the switch, the day after and the end, and records each agent's return", () => {
+        const o = org();
+        const ticks = o.totalClockTicks; // 192: the switch is at tick 96, the day after at 192 (the end)
+        const logit = (p: number) => Math.log(p / (1 - p));
+        // freeze the agents' parameters so the snapshots are exact
+        (o.getAgents() as any).recalculateParams = function () {
+            return this;
+        };
+        let atSwitch: number | undefined;
+        for (let t = 0; t < ticks; t++) {
+            const tick = o.getClockTick();
+            if (tick === 0) setP(o, [0.2, 0.3, 0.6, 0.9]);
+            if (atSwitch === undefined && (o.getBoard() as any).stepExecuted) atSwitch = tick - 1;
+            if (atSwitch !== undefined && tick === atSwitch + 11) setP(o, [0.2, 0.7, 0.6, 0.9]); // agent 1 returns 10 ticks later
+            o.transitionState();
+        }
+        const r = o.agentResponse()!;
+        expect(r).toBeDefined();
+        const at = [0.2, 0.3, 0.6, 0.9].map(logit);
+        const end = [0.2, 0.7, 0.6, 0.9];
+        const sd = (v: number[]) => {
+            const m = v.reduce((a, b) => a + b, 0) / v.length;
+            return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length);
+        };
+        expect(r.dispersionAtSwitch).toBeCloseTo(sd(at), 10);
+        expect(r.dispersionEnd).toBeCloseTo(sd(end.map(logit)), 10);
+        expect(r.dispersionDayAfter).toBeCloseTo(sd(end.map(logit)), 10);
+        expect(r.idleDepth).toBeCloseTo(-at.reduce((a, b) => a + b, 0) / 4, 10);
+        expect(r.actionShare).toBeCloseTo(0.6, 10);
+        expect(r.stuckShare).toBe(0.25);
+        expect(r.returnedShare).toBe(0.75);
+        // returns at 0, 0 and 11 ticks after the switch: median 0
+        expect(r.returnTime).toBe(0);
+    });
+
+    it("has no agent response before the switch", () => {
+        const o = org();
+        o.transitionState();
+        expect(o.agentResponse()).toBeUndefined();
     });
 });

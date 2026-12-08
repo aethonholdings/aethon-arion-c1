@@ -13,7 +13,7 @@ import {
     C1ModelVersion,
     C1ReportingVariablesIndex
 } from "../../constants/c1.model.constants";
-import { C1Organisation } from "../core/c1-organisation.class";
+import { C1Organisation, C1_RECOVERED_THRESHOLD } from "../core/c1-organisation.class";
 import { C1PlanVsActualsReport } from "../analysis/c1-plan-vs-actuals.kpi-factory.class";
 import { C1BaseConfigurator } from "./c1-base-configurator.class";
 import { C1GradientAscentOptimiser } from "../optimisers/c1-gradient-ascent.optimiser.class";
@@ -57,10 +57,23 @@ export class C1Model extends Model {
         return C1_MAX_AGENTS;
     }
 
-    /** With the board control step: compliance, recovery and time to recover (see C1Organisation.controlStepResponse). */
+    /**
+     * Agent-level response around the plan switch (every run; see C1Organisation.agentResponse) and, with the board
+     * control step, compliance, recovery, time to recover and the recovered / reached-recovery flags
+     * (see C1Organisation.controlStepResponse).
+     */
     getMetrics(organisation: Organisation): { [metricId: string]: number } | undefined {
-        const response = organisation instanceof C1Organisation ? organisation.controlStepResponse() : undefined;
-        return response ? { ...response } : undefined;
+        if (!(organisation instanceof C1Organisation)) return undefined;
+        const agents = organisation.agentResponse();
+        const step = organisation.controlStepResponse();
+        if (!agents && !step) return undefined;
+        const metrics: { [metricId: string]: number } = { ...(agents ?? {}) };
+        if (step) {
+            Object.assign(metrics, step);
+            metrics.recovered = step.recovery >= C1_RECOVERED_THRESHOLD ? 1 : 0;
+            metrics.reachedRecovery = step.recoveryTime < 1 ? 1 : 0;
+        }
+        return metrics;
     }
 
     getPerformance(resultDTO: ResultDTO): number | undefined {
