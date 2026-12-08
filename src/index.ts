@@ -26,3 +26,5 @@ export {
 
 // paired difference of two design points' results (common random numbers), as the gradient ascent uses it
 export { pairedDifference, C1_GAIN_IDS, C1GradientAscentOptimiser } from "./classes/optimisers/c1-gradient-ascent.optimiser.class";
+
+export * from "./classes/experiments/c1-experiment-types";

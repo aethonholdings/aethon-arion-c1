@@ -19,6 +19,13 @@ import { C1BaseConfigurator } from "./c1-base-configurator.class";
 import { C1GradientAscentOptimiser } from "../optimisers/c1-gradient-ascent.optimiser.class";
 import { C1ControlExperimentOptimiser } from "../optimisers/c1-control-experiment.optimiser.class";
 import { C1Presentation } from "../../constants/c1.presentation.constants";
+import {
+    C1_MAX_AGENTS,
+    C1_ORG_CONFIG_BYTES_PER_AGENT_SQUARED,
+    C1_RUN_SECONDS_PER_AGENT_SQUARED,
+    c1AgentCount,
+    c1ExperimentTypes
+} from "../experiments/c1-experiment-types";
 
 export class C1Model extends Model {
     constructor() {
@@ -30,6 +37,24 @@ export class C1Model extends Model {
         this._optimisers.push(new C1ControlExperimentOptimiser(this));
         this._optimisers.push(new PairedExperimentOptimiser(this));
         this._presentation = C1Presentation;
+        this._experimentTypes.push(...c1ExperimentTypes());
+    }
+
+    estimateAgentCount(data: any): number | null {
+        const spans = Number(data?.spans), layers = Number(data?.layers);
+        return Number.isInteger(spans) && Number.isInteger(layers) && spans >= 1 && layers >= 1 ? c1AgentCount(spans, layers) : null;
+    }
+
+    estimateRunSeconds(agents: number): number | null {
+        return C1_RUN_SECONDS_PER_AGENT_SQUARED * agents * agents;
+    }
+
+    estimateOrgConfigBytes(agents: number): number | null {
+        return C1_ORG_CONFIG_BYTES_PER_AGENT_SQUARED * agents * agents;
+    }
+
+    get maxAgents(): number | null {
+        return C1_MAX_AGENTS;
     }
 
     /** With the board control step: compliance, recovery and time to recover (see C1Organisation.controlStepResponse). */
